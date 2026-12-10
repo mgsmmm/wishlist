@@ -137,6 +137,10 @@
       background-color: #334155;
     }
 
+    .add-btn:disabled {
+      opacity: 0.6;
+    }
+
     .table-wrap {
       background: #ffffff;
       border: 1px solid #e2e8f0;
@@ -256,8 +260,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
     import {
-      initializeFirestore,
-      persistentLocalCache,
+      getFirestore,
       collection,
       addDoc,
       deleteDoc,
@@ -278,12 +281,9 @@
     };
 
     const app = initializeApp(firebaseConfig);
-    const db = initializeFirestore(app, {
-      localCache: persistentLocalCache(),
-      experimentalForceLongPolling: true
-    });
-
+    const db = getFirestore(app);
     const wishlistsRef = collection(db, "wishlists");
+
     let items = [];
     let noticeTimer = null;
 
@@ -301,7 +301,7 @@
       if (noticeTimer) clearTimeout(noticeTimer);
       noticeTimer = setTimeout(() => {
         noticeEl.textContent = "";
-      }, 4000);
+      }, 6000);
     }
 
     function normalizeName(str) {
@@ -343,7 +343,6 @@
     const q = query(wishlistsRef, orderBy("ts", "asc"));
     onSnapshot(
       q,
-      { includeMetadataChanges: true },
       (snapshot) => {
         items = [];
         snapshot.forEach((docSnap) => {
@@ -355,24 +354,18 @@
           });
         });
         renderTable();
-
-        if (snapshot.metadata.fromCache) {
-          syncDot.className = "sync-dot";
-          syncText.textContent = "Cached";
-        } else {
-          syncDot.className = "sync-dot online";
-          syncText.textContent = "Synced";
-        }
+        syncDot.className = "sync-dot online";
+        syncText.textContent = "Synced";
       },
       (error) => {
         syncDot.className = "sync-dot error";
         syncText.textContent = error.code || "Error";
-        showNotice("Firebase error: " + error.message, true);
+        showNotice("Read error: " + error.code + " — " + error.message, true);
         console.error(error);
       }
     );
 
-    function addEntry() {
+    async function addEntry() {
       const name = nameInput.value.trim();
       const wishlist = wishlistInput.value.trim();
 
@@ -389,26 +382,46 @@
         return;
       }
 
-      nameInput.value = "";
-      wishlistInput.value = "";
-      noticeEl.textContent = "";
-      nameInput.focus();
+      addBtn.disabled = true;
+      addBtn.textContent = "Saving...";
 
-      addDoc(wishlistsRef, {
-        name: name,
-        wishlist: wishlist,
-        ts: Date.now()
-      }).catch((err) => {
-        showNotice("Save error: " + (err.code || err.message), true);
+      try {
+        const timeout = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Timeout: check Firestore Database & Rules in Firebase Console")), 8000)
+        );
+        await Promise.race([
+          addDoc(wishlistsRef, {
+            name: name,
+            wishlist: wishlist,
+            ts: Date.now()
+          }),
+          timeout
+        ]);
+
+        nameInput.value = "";
+        wishlistInput.value = "";
+        noticeEl.textContent = "";
+        syncDot.className = "sync-dot online";
+        syncText.textContent = "Synced";
+        nameInput.focus();
+      } catch (err) {
+        syncDot.className = "sync-dot error";
+        syncText.textContent = err.code || "Failed";
+        showNotice(err.code ? err.code + ": " + err.message : err.message, true);
         console.error(err);
-      });
+      } finally {
+        addBtn.disabled = false;
+        addBtn.textContent = "Add";
+      }
     }
 
-    function removeEntry(id) {
-      deleteDoc(doc(db, "wishlists", id)).catch((err) => {
+    async function removeEntry(id) {
+      try {
+        await deleteDoc(doc(db, "wishlists", id));
+      } catch (err) {
         showNotice("Delete error: " + (err.code || err.message), true);
         console.error(err);
-      });
+      }
     }
 
     addBtn.onclick = addEntry;
