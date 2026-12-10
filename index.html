@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wishlist</title>
-  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <style>
     * {
       box-sizing: border-box;
@@ -219,7 +218,7 @@
       <h1>Wishlist</h1>
       <div class="sync-badge">
         <span class="sync-dot" id="sync-dot"></span>
-        <span id="sync-text">Syncing...</span>
+        <span id="sync-text">Connecting...</span>
       </div>
     </div>
 
@@ -254,15 +253,39 @@
     </div>
   </div>
 
-  <script>
-    const PROJECT_ID = "wishlist-24889";
-    const COLLECTION = "wishlists";
-    const BASE_URL = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${COLLECTION}`;
-    const CACHE_KEY = "wishlist_fast_cache_v1";
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
+    import {
+      initializeFirestore,
+      persistentLocalCache,
+      collection,
+      addDoc,
+      deleteDoc,
+      doc,
+      onSnapshot,
+      query,
+      orderBy
+    } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
 
+    const firebaseConfig = {
+      apiKey: "AIzaSyCVo7xbkgIbKG_utIGl7MKoj1ViUZOnNEY",
+      authDomain: "wishlist-24889.firebaseapp.com",
+      projectId: "wishlist-24889",
+      storageBucket: "wishlist-24889.firebasestorage.app",
+      messagingSenderId: "638095219942",
+      appId: "1:638095219942:web:5b609b8dcd062f5dbf2f27",
+      measurementId: "G-L9JC9K8YWE"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = initializeFirestore(app, {
+      localCache: persistentLocalCache(),
+      experimentalForceLongPolling: true
+    });
+
+    const wishlistsRef = collection(db, "wishlists");
     let items = [];
     let noticeTimer = null;
-    let isWriting = false;
 
     const nameInput = document.getElementById("name-input");
     const wishlistInput = document.getElementById("wishlist-input");
@@ -272,37 +295,13 @@
     const syncDot = document.getElementById("sync-dot");
     const syncText = document.getElementById("sync-text");
 
-    function loadCache() {
-      try {
-        const raw = localStorage.getItem(CACHE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            items = parsed;
-            renderTable();
-          }
-        }
-      } catch (e) {}
-    }
-
-    function saveCache() {
-      try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify(items));
-      } catch (e) {}
-    }
-
     function showNotice(msg, isError) {
       noticeEl.textContent = msg;
       noticeEl.className = isError ? "notice error" : "notice";
       if (noticeTimer) clearTimeout(noticeTimer);
-      noticeTimer = setTimeout(function () {
+      noticeTimer = setTimeout(() => {
         noticeEl.textContent = "";
-      }, 3000);
-    }
-
-    function setSyncStatus(state, label) {
-      syncDot.className = "sync-dot " + state;
-      syncText.textContent = label;
+      }, 4000);
     }
 
     function normalizeName(str) {
@@ -311,18 +310,12 @@
 
     function isDuplicateName(name) {
       const target = normalizeName(name);
-      for (let i = 0; i < items.length; i++) {
-        if (normalizeName(items[i].name) === target) {
-          return true;
-        }
-      }
-      return false;
+      return items.some((item) => normalizeName(item.name) === target);
     }
 
     function renderTable() {
       tbody.innerHTML = "";
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
+      items.forEach((item) => {
         const tr = document.createElement("tr");
 
         const tdName = document.createElement("td");
@@ -337,55 +330,49 @@
         delBtn.className = "del-btn";
         delBtn.textContent = "×";
         delBtn.setAttribute("aria-label", "Delete");
-        delBtn.onclick = function () {
-          removeEntry(item.id);
-        };
+        delBtn.onclick = () => removeEntry(item.id);
 
         tdAction.appendChild(delBtn);
         tr.appendChild(tdName);
         tr.appendChild(tdWish);
         tr.appendChild(tdAction);
         tbody.appendChild(tr);
-      }
+      });
     }
 
-    async function fetchItems() {
-      if (isWriting) return;
-      try {
-        const res = await fetch(`${BASE_URL}?pageSize=500`, { cache: "no-store" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const data = await res.json();
-        const docs = data.documents || [];
-
-        const fetched = docs.map(function (doc) {
-          const parts = doc.name.split("/");
-          const id = parts[parts.length - 1];
-          const fields = doc.fields || {};
-          return {
-            id: id,
-            name: fields.name && fields.name.stringValue ? fields.name.stringValue : "",
-            wishlist: fields.wishlist && fields.wishlist.stringValue ? fields.wishlist.stringValue : "",
-            ts: fields.ts && fields.ts.integerValue ? Number(fields.ts.integerValue) : 0
-          };
+    const q = query(wishlistsRef, orderBy("ts", "asc"));
+    onSnapshot(
+      q,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        items = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          items.push({
+            id: docSnap.id,
+            name: data.name || "",
+            wishlist: data.wishlist || ""
+          });
         });
+        renderTable();
 
-        fetched.sort(function (a, b) {
-          return a.ts - b.ts;
-        });
-
-        if (!isWriting) {
-          items = fetched;
-          saveCache();
-          renderTable();
-          setSyncStatus("online", "Synced");
+        if (snapshot.metadata.fromCache) {
+          syncDot.className = "sync-dot";
+          syncText.textContent = "Cached";
+        } else {
+          syncDot.className = "sync-dot online";
+          syncText.textContent = "Synced";
         }
-      } catch (err) {
-        setSyncStatus("error", "Offline");
-        console.error(err);
+      },
+      (error) => {
+        syncDot.className = "sync-dot error";
+        syncText.textContent = error.code || "Error";
+        showNotice("Firebase error: " + error.message, true);
+        console.error(error);
       }
-    }
+    );
 
-    async function addEntry() {
+    function addEntry() {
       const name = nameInput.value.trim();
       const wishlist = wishlistInput.value.trim();
 
@@ -402,84 +389,31 @@
         return;
       }
 
-      const tempId = "temp_" + Date.now();
-      const ts = Date.now();
-      const newItem = { id: tempId, name: name, wishlist: wishlist, ts: ts };
-
-      items.push(newItem);
-      saveCache();
-      renderTable();
-
       nameInput.value = "";
       wishlistInput.value = "";
       noticeEl.textContent = "";
       nameInput.focus();
 
-      isWriting = true;
-      setSyncStatus("", "Saving...");
-
-      try {
-        const res = await fetch(BASE_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fields: {
-              name: { stringValue: name },
-              wishlist: { stringValue: wishlist },
-              ts: { integerValue: String(ts) }
-            }
-          })
-        });
-
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const created = await res.json();
-        const parts = created.name.split("/");
-        newItem.id = parts[parts.length - 1];
-        saveCache();
-        setSyncStatus("online", "Synced");
-      } catch (err) {
-        items = items.filter(function (x) { return x.id !== tempId; });
-        saveCache();
-        renderTable();
-        setSyncStatus("error", "Offline");
-        showNotice("Save failed — check Firestore rules", true);
+      addDoc(wishlistsRef, {
+        name: name,
+        wishlist: wishlist,
+        ts: Date.now()
+      }).catch((err) => {
+        showNotice("Save error: " + (err.code || err.message), true);
         console.error(err);
-      } finally {
-        isWriting = false;
-      }
+      });
     }
 
-    async function removeEntry(id) {
-      const backup = items.slice();
-      items = items.filter(function (x) { return x.id !== id; });
-      saveCache();
-      renderTable();
-
-      if (String(id).startsWith("temp_")) return;
-
-      isWriting = true;
-      setSyncStatus("", "Saving...");
-      try {
-        const res = await fetch(`${BASE_URL}/${encodeURIComponent(id)}`, {
-          method: "DELETE"
-        });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        setSyncStatus("online", "Synced");
-      } catch (err) {
-        items = backup;
-        saveCache();
-        renderTable();
-        setSyncStatus("error", "Offline");
-        showNotice("Delete failed", true);
+    function removeEntry(id) {
+      deleteDoc(doc(db, "wishlists", id)).catch((err) => {
+        showNotice("Delete error: " + (err.code || err.message), true);
         console.error(err);
-      } finally {
-        isWriting = false;
-      }
+      });
     }
 
     addBtn.onclick = addEntry;
 
-    nameInput.onkeydown = function (e) {
+    nameInput.onkeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         if (wishlistInput.value.trim()) addEntry();
@@ -487,21 +421,12 @@
       }
     };
 
-    wishlistInput.onkeydown = function (e) {
+    wishlistInput.onkeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         addEntry();
       }
     };
-
-    loadCache();
-    fetchItems();
-    setInterval(function () {
-      if (!document.hidden) fetchItems();
-    }, 3000);
-    document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) fetchItems();
-    });
   </script>
 </body>
 </html>
